@@ -1,233 +1,123 @@
-// BECAK MIRING — game loop, input, items, pit swaps and screenshot scenes.
-// You do not steer: your passenger leans, and the lean steers.
-import { DRIVERS, PASSENGERS, ITEMS, TRACKS } from './data.js';
-import { buildTrack, findSegment, SEG_LEN } from './track.js';
-import { makeRacer, stepRacer, aiInput } from './physics.js';
-import { renderRace, W, H } from './render-road.js';
-import { drawHud } from './render-hud.js';
-import { drawTitle, drawGrid, drawPit, drawFinish } from './scenes.js';
-import { sfx } from './audio.js';
+// BECAK MIRING — your passenger steers by leaning. Game loop, input,
+// item pickups, pit passenger swap, finish order. ?shot=cover|grid|pit|garage
+// renders one staged scene for screenshots.
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-canvas.width = W;
-canvas.height = H;
+import { ITEMS, PASSENGERS, handlingFor } from "./data.js";
+import { segmentAt } from "./track.js";
+import { stepRacer, applyItem } from "./physics.js";
+import { drawSky, drawRoad } from "./render-road.js";
+import { drawBecak } from "./render-becak.js";
+import { drawHud } from "./render-hud.js";
+import { makeRace, stageCover, drawGridScene, drawPitScene, drawGarageScene } from "./scenes.js";
+import { sfx } from "./audio.js";
 
-const state = {
-  screen: 'title', // title | grid | race | pit | finish
-  driverIdx: 0,
-  passengerIdx: 1, // Dek Laras: light, nimble, tippy — the twist on show
-  trackIdx: 0,
-  trackDef: TRACKS[0],
-  race: null,
-  time: 0,
-};
+const W = 1280, H = 720;
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const shot = new URLSearchParams(location.search).get("shot");
+
+const state = makeRace(0, 0, 6);
 const keys = {};
-addEventListener('keydown', (e) => { keys[e.code] = true; onKey(e.code); if (e.code.startsWith('Arrow')) e.preventDefault(); });
-addEventListener('keyup', (e) => { keys[e.code] = false; });
+let lastItemSeg = -1;
 
-function newRace() {
-  const trackDef = TRACKS[state.trackIdx];
-  const track = buildTrack(trackDef, state.trackIdx);
-  const racers = [makeRacer(DRIVERS[state.driverIdx], PASSENGERS[state.passengerIdx], 5, true)];
-  let slot = 0;
-  for (let i = 0; i < DRIVERS.length; i++) {
-    if (i === state.driverIdx) continue;
-    racers.push(makeRacer(DRIVERS[i], PASSENGERS[(i * 2 + 3) % PASSENGERS.length], slot++, false));
-  }
-  racers[0].z = -5 * 420;
-  return {
-    track, trackDef, racers, time: 0, countdown: 3.2,
-    banner: null, events: [], pitIdx: state.passengerIdx,
-    feats: new Set(), driftCharge: 0, lastPos: 12,
-  };
-}
-
-function banner(race, text, secs = 2.6) {
-  race.banner = { text, until: state.time + secs };
-}
-
-function onKey(code) {
-  if (state.screen === 'title') {
-    if (code === 'ArrowLeft') state.passengerIdx = (state.passengerIdx + PASSENGERS.length - 1) % PASSENGERS.length;
-    if (code === 'ArrowRight') state.passengerIdx = (state.passengerIdx + 1) % PASSENGERS.length;
-    if (code === 'KeyA') state.driverIdx = (state.driverIdx + DRIVERS.length - 1) % DRIVERS.length;
-    if (code === 'KeyD') state.driverIdx = (state.driverIdx + 1) % DRIVERS.length;
-    if (code === 'KeyW') state.trackIdx = (state.trackIdx + 1) % TRACKS.length;
-    if (code === 'KeyS') state.trackIdx = (state.trackIdx + TRACKS.length - 1) % TRACKS.length;
-    state.trackDef = TRACKS[state.trackIdx];
-    if (code === 'Enter') { state.race = newRace(); state.screen = 'grid'; }
-  } else if (state.screen === 'pit') {
-    const race = state.race;
-    if (code === 'ArrowLeft') race.pitIdx = (race.pitIdx + PASSENGERS.length - 1) % PASSENGERS.length;
-    if (code === 'ArrowRight') race.pitIdx = (race.pitIdx + 1) % PASSENGERS.length;
-    if (code === 'Enter') {
-      race.racers[0].passenger = PASSENGERS[race.pitIdx];
-      banner(race, `PENUMPANG BARU: ${PASSENGERS[race.pitIdx].name} ${PASSENGERS[race.pitIdx].kg}kg`);
-      state.screen = 'race';
-    }
-  } else if (state.screen === 'race') {
-    if (code === 'Space') useItem();
-    if (code === 'KeyP') tryPit();
-    if (code === 'Escape') state.screen = 'title';
-  } else if (state.screen === 'finish') {
-    if (code === 'Enter') { state.race = newRace(); state.screen = 'grid'; }
-    if (code === 'Escape') state.screen = 'title';
-  }
-}
-
-function tryPit() {
-  const race = state.race;
-  const seg = findSegment(race.track, race.racers[0].z);
-  if (seg.pit) {
-    race.pitIdx = PASSENGERS.indexOf(race.racers[0].passenger);
-    state.screen = 'pit';
-  } else {
-    banner(race, 'PIT DI TENGAH LINTASAN — CARI GARIS KUNING', 1.8);
-  }
-}
+addEventListener("keydown", (e) => {
+  keys[e.code] = true;
+  if (e.code === "Space") { e.preventDefault(); useItem(); }
+  if (e.code === "KeyP") pitSwap();
+});
+addEventListener("keyup", (e) => { keys[e.code] = false; });
 
 function useItem() {
-  const race = state.race;
-  const player = race.racers[0];
-  const item = player.item;
-  if (!item) return;
-  player.item = null;
-  if (item.kind === 'boost') { player.boost = 2.4; sfx.telolet(); banner(race, `${item.icon} ${item.name.toUpperCase()}!`); }
-  if (item.kind === 'shield') { player.shield = 6; banner(race, `${item.icon} ${item.name.toUpperCase()} — KEAL`); }
-  if (item.kind === 'trap') {
-    const behind = race.racers.filter((r) => !r.isPlayer && r.progress < player.progress)
-      .sort((a, b) => b.progress - a.progress)[0];
-    if (behind) { behind.spin = 1.1; behind.speed *= 0.3; banner(race, `${item.icon} KENA ${behind.driver.name.toUpperCase()}!`); }
-    sfx.thud();
-  }
-  if (item.kind === 'stun') {
-    race.racers.forEach((r) => { if (!r.isPlayer && r.progress > player.progress) r.spin = Math.max(r.spin, 0.9); });
-    sfx.gong();
-    banner(race, '🔔 GONG! YANG DI DEPAN KAGET');
-  }
-  if (item.kind === 'shortcut') { player.z += race.track.length * 0.045; banner(race, '🎟️ SHORTCUT KERATON!'); }
-  if (item.kind === 'repair') { player.tipWarn = 0; player.shield = Math.max(player.shield, 2); banner(race, '🧴 MINYAK URUT — STABIL LAGI'); }
-  if (item.kind === 'vision') banner(race, '🔦 SHORTCUT DI TIKUNGAN BESAR — LEAN BERANI', 3);
+  if (!state.item) return;
+  state.banner = applyItem(state.player, state.item, state.racers);
+  state.bannerT = 1.6;
+  if (state.item.effect.includes("boost")) sfx.boost(); else sfx.horn();
+  state.item = null;
 }
 
-function stepRace(dt) {
-  const race = state.race;
-  if (state.screen === 'grid') {
-    const before = Math.ceil(race.countdown);
-    race.countdown -= dt;
-    if (Math.ceil(race.countdown) !== before && race.countdown > 0) sfx.count();
-    if (race.countdown <= 0) { sfx.go(); state.screen = 'race'; banner(race, 'GAS! PENUMPANGMU YANG MENYETIR'); }
-    return;
-  }
-  race.time += dt;
-  const player = race.racers[0];
+function pitSwap() {
+  const seg = segmentAt(state.track, state.player.dist);
+  const nearPit = seg.pit || Math.abs(state.player.x) > 1.2;
+  if (!nearPit) { state.banner = "PIT DI KANAN JALAN — TEKAN P DI SANA"; state.bannerT = 1.6; return; }
+  const next = PASSENGERS[(PASSENGERS.indexOf(state.player.passenger) + 5) % PASSENGERS.length];
+  state.player.passenger = next;
+  state.player.handling = handlingFor(state.player.driver, next);
+  state.player.speed *= 0.45;
+  state.banner = `PENUMPANG BARU: ${next.name.toUpperCase()} ${next.kg}KG`;
+  state.bannerT = 2.2;
+  sfx.swap();
+}
+
+function position() {
+  return 1 + state.racers.filter((r) => r !== state.player && r.dist > state.player.dist).length;
+}
+
+function update(dt) {
+  state.time += dt;
+  const p = state.player;
   const input = {
     lean: (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0),
-    pedal: !!(keys.ArrowUp || keys.KeyW),
+    throttle: !!(keys.ArrowUp || keys.KeyW),
     brake: !!(keys.ArrowDown || keys.KeyS),
   };
-  for (const r of race.racers) {
-    const seg = findSegment(race.track, r.z);
-    if (r.isPlayer) {
-      stepRacer(r, input, seg, dt, race);
-      // drift charge: hold a brave lean, release for boost
-      if (r.drifting) race.driftCharge = Math.min(2.2, race.driftCharge + dt);
-      else if (race.driftCharge > 0.7) { r.boost = race.driftCharge; race.driftCharge = 0; banner(race, '💨 BOOST DRIFT MIRING!', 1.4); }
-      else race.driftCharge = Math.max(0, race.driftCharge - dt * 2);
-      // item pickups
-      for (const box of seg.items) {
-        if (!box.taken && Math.abs(box.offset - r.x) < 0.34 && !r.item) {
-          box.taken = true;
-          r.item = ITEMS[Math.floor(Math.random() * ITEMS.length)];
-          sfx.pickup();
-          banner(race, `${r.item.icon} ${r.item.name}`, 1.6);
-        }
-      }
-      const pos = 1 + race.racers.filter((o) => o.progress > r.progress).length;
-      if (pos < race.lastPos && race.time > 4) banner(race, `NYALIP! POSISI ${pos}`, 1.4);
-      race.lastPos = pos;
-      if (r.lap === race.trackDef.laps && !race.finalLapShown) {
-        race.finalLapShown = true;
-        banner(race, '🏁 LAP TERAKHIR — GANTI PENUMPANG?', 3);
-      }
-    } else {
-      const ahead = findSegment(race.track, r.z + 2400);
-      const ai = aiInput(r, ahead, race);
-      const before = r.speed;
-      stepRacer(r, ai, seg, dt, race);
-      r.speed = Math.min(r.speed * ai.rubber, before + 400);
-      if (Math.random() < dt * 0.02 && r.progress > player.progress) r.spin = Math.max(r.spin, 0.7);
-    }
+  const seg = segmentAt(state.track, p.dist);
+  const beforeLap = Math.floor(p.dist / state.track.length);
+  const event = stepRacer(p, input, seg.curve, dt);
+  if (event === "tipped") { state.banner = "TERGULING! PENUMPANG TERLALU MIRING"; state.bannerT = 1.8; sfx.tip(); }
+  const afterLap = Math.floor(p.dist / state.track.length);
+  if (afterLap > beforeLap) {
+    p.lap = afterLap + 1;
+    state.banner = p.lap > state.trackDef.laps ? "FINISH!" : p.lap === state.trackDef.laps ? "LAP TERAKHIR!" : `LAP ${p.lap}`;
+    state.bannerT = 2;
   }
-  // gentle becak-to-becak bumps: lean into a rival, both wobble
-  for (const r of race.racers) {
-    if (r.isPlayer) continue;
-    const dz = Math.abs(r.progress - player.progress);
-    if (dz < 500 && Math.abs(r.x - player.x) < 0.42) {
-      player.x += (player.x < r.x ? -1 : 1) * dt * 1.4;
-      r.x += (r.x < player.x ? -1 : 1) * dt * 1.4;
-      player.speed *= 1 - dt * 0.25;
-    }
+  // Item pickup
+  if (seg.item && seg.index !== lastItemSeg && Math.abs(p.x) < 0.7 && !state.item) {
+    lastItemSeg = seg.index;
+    state.item = ITEMS[Math.floor(Math.random() * ITEMS.length)];
+    state.banner = `${state.item.icon} ${state.item.name.toUpperCase()}`;
+    state.bannerT = 1.6;
+    sfx.item();
   }
-  for (const ev of race.events.splice(0)) {
-    if (ev.type === 'tip' && ev.racer.isPlayer) { sfx.thud(); banner(race, '💥 TERGULING! PENUMPANG TERLALU BERANI', 2.2); }
-    if (ev.type === 'finish' && ev.racer.isPlayer) state.screen = 'finish';
+  // AI rivals: lean into curves, rubber-band gently
+  for (const r of state.racers) {
+    if (r === p) continue;
+    const rseg = segmentAt(state.track, r.dist);
+    const want = Math.max(-0.8, Math.min(0.8, rseg.curve * 0.32 + Math.sin(state.time * 0.7 + r.lane * 9) * 0.25));
+    stepRacer(r, { lean: want, throttle: true, brake: false }, rseg.curve, dt);
+    if (r.dist < p.dist - 9000) r.speed += 14 * dt;
+    if (r.dist > p.dist + 9000) r.speed -= 10 * dt;
   }
-  if (player.finished) state.screen = 'finish';
+  state.bannerT = Math.max(0, state.bannerT - dt);
+  if (state.bannerT === 0) state.banner = "";
 }
 
-// ---- deterministic screenshot scenes (?shot=cover|grid|pit|garage) ----
-function setupShot(name) {
-  state.race = newRace();
-  const race = state.race;
-  const player = race.racers[0];
-  if (name === 'garage') { state.screen = 'title'; return; }
-  if (name === 'grid') { state.screen = 'grid'; race.countdown = 2.4; return; }
-  if (name === 'pit') {
-    state.screen = 'pit';
-    race.pitIdx = 0; // Bu Painem + belanjaan, the tank
-    player.passenger = PASSENGERS[1];
-    race.time = 74;
-    return;
+function draw() {
+  const p = state.player;
+  drawSky(ctx, W, H, state.trackDef, state.time);
+  drawRoad(ctx, W, H, state.track, p.dist - 900, p.x, state.racers, p);
+  // Hero becak, big in the foreground, leaning with the passenger
+  const heroX = W / 2 + p.x * 130;
+  if (p.boost > 0) {
+    ctx.fillStyle = "rgba(255,160,60,0.5)";
+    ctx.beginPath(); ctx.ellipse(heroX, H - 120, 190, 46, 0, 0, Math.PI * 2); ctx.fill();
   }
-  // cover: mid-race on the big leaner, rivals ahead, items in view
-  state.screen = 'race';
-  race.time = 96.4;
-  player.z = race.track.length * 0.345;
-  player.lap = 3;
-  player.speed = 11200;
-  player.lean = 0.94;
-  player.x = 0.18;
-  player.item = ITEMS[0];
-  player.progress = 2 * race.track.length + player.z;
-  race.racers.forEach((r, i) => {
-    if (r.isPlayer) return;
-    const ahead = [1700, 3400, -1500, -2900, -4600, -6400, -8500, 6200, -11000, -14000, -18000][i - 1] || 30000;
-    r.z = player.z + ahead;
-    r.lap = 3;
-    r.x = [-0.5, 0.42, -0.15, 0.6, -0.62, 0.3, -0.35, 0.1, -0.55, 0.5, 0][i - 1] || 0;
-    r.speed = 10400;
-    r.lean = [0.8, -0.7, 0.65, -0.85, 0.5, -0.4, 0.75, -0.6, 0.45, -0.5, 0.7][i - 1] || 0;
-    r.progress = 2 * race.track.length + r.z;
+  drawBecak(ctx, heroX, H - 118, 252, {
+    color: p.driver.color, lean: p.lean, spin: p.spin, hero: true, passengerKg: p.passenger.kg,
   });
-  banner(race, '🏁 LAP TERAKHIR — GANTI PENUMPANG?', 999);
+  drawHud(ctx, W, H, { ...state, position: position() });
 }
 
-const shot = new URLSearchParams(location.search).get('shot');
-if (shot) setupShot(shot);
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  state.time += dt;
-  if (!shot && (state.screen === 'race' || state.screen === 'grid')) stepRace(dt);
-  if (state.screen === 'title') drawTitle(ctx, state, state.time);
-  else if (state.screen === 'grid') drawGrid(ctx, state.race, state.time);
-  else if (state.screen === 'pit') drawPit(ctx, state.race, state.time);
-  else if (state.screen === 'finish') drawFinish(ctx, state.race, state.time);
-  else { renderRace(ctx, state.race, state.time); drawHud(ctx, state.race, state.time); }
+if (shot === "grid") drawGridScene(ctx, W, H, state);
+else if (shot === "pit") drawPitScene(ctx, W, H, state);
+else if (shot === "garage") drawGarageScene(ctx, W, H, state);
+else if (shot === "cover") { stageCover(state); draw(); }
+else {
+  let last = performance.now();
+  const frame = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt); draw();
+    requestAnimationFrame(frame);
+  };
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);

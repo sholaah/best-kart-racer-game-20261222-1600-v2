@@ -1,35 +1,29 @@
 # BECAK MIRING — Penumpangmu yang Menyetir
 
-[![make.fun competition](https://img.shields.io/badge/make.fun-best--kart--racer--game-ffd54f)](https://make.fun/c/best-kart-racer-game-20261222-1600)
-[![make.fun entry](https://img.shields.io/badge/make.fun-entry-2a9d8f)](https://make.fun/c/best-kart-racer-game-20261222-1600)
-[![license MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![make.fun](https://img.shields.io/badge/make.fun-best--kart--racer--game-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+![combos](https://img.shields.io/badge/handling-288%20kombinasi-orange)
 
 Kamu tidak menyetir becakmu — **penumpangmu yang menyetir**, dengan
 menggantungkan badan ke kiri/kanan di tikungan sampai satu roda terangkat.
 
-- **288 kombinasi handling**: 12 tukang becak × 24 penumpang. Ibu + belanjaan
-  pasar = stabil tapi lambat miring; anak kecil = lincah tapi gampang terguling.
-- **Ganti penumpang di pit = ganti handling di tengah balapan.**
-- 18 item pasar (klakson telolet, es teh jumbo, gorengan panas, tiket keraton…),
-  9 lintasan Jogja (Malioboro, Beringharjo, Alun-Alun Kidul, Kaliurang…),
-  18 feats, drift miring berhadiah boost, shortcut keraton.
+- **288 kombinasi handling**: 12 tukang becak × 24 penumpang. Anak 22kg
+  lincah tapi rawan guling; Pak Lurah 95kg stabil tapi lambat belok.
+- **Ganti penumpang di pit** = ganti handling di tengah balapan.
+- **18 item** pasar Jogja: klakson telolet, kopi joss, payung, kulit pisang…
+- **9 lintasan Jogja**: Malioboro, Beringharjo, Alun-Alun Kidul, Keraton…
+- **18 feats** untuk dikejar.
 
-## Main
+## Cara main
 
-Buka `game/index.html` di Chrome, atau serve folder ini:
+Buka `game/index.html` di Chrome, atau sajikan folder `game/` secara statis.
 
-```sh
-python3 -m http.server 8080 --directory game
-```
+- `←` `→` — penumpang miring (kemudi + drift)
+- `↑` gas · `↓` rem
+- `SPASI` — pakai item
+- `P` — pit stop ganti penumpang (di jalur pit kanan jalan)
 
-Kontrol: ◀ ▶ penumpang miring (menyetir) · ▲ kayuh · ▼ rem · SPACE item ·
-P ganti penumpang di pit · ENTER mulai.
+Hati-hati: miring melewati batas penumpangmu pada kecepatan tinggi =
+terguling sekali. Meter MIRING di kanan bawah menunjukkan zona merahnya.
 
-## Hand-in
-
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-```
-
-Menyalin `game/` + `screenshots/` ke `out/` dan menulis `out/dossier.json`
-dengan `vendor/makefun-game.ts`. Deterministik, byte-identik tiap run.
+Entry untuk make.fun best-kart-racer-game-20261222-1600.

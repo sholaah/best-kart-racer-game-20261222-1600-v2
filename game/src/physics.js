@@ -1,94 +1,72 @@
-// The twist, as physics: you do not steer the becak. Your passenger leans,
-// and the lean steers. Passenger weight sets how fast the lean builds, how
-// hard the becak drifts, and how close to tipping over you live.
-export function handlingFor(driver, passenger) {
-  const kg = passenger.kg;
+// Lean physics: the passenger IS the steering. Lean builds sideways force,
+// too much lean past the passenger's tip limit rolls the becak exactly once.
+
+export function makeRacer(driver, passenger, handling, lane) {
   return {
-    // heavy passenger: slow lean, planted; light: instant lean, tippy
-    leanRate: 2.6 - kg / 70, // rad-ish per second toward full lean
-    grip: 0.55 + kg / 160, // how much lean becomes direction vs slide
-    tipLimit: 0.62 + kg / 220, // lean*speed product that tips you
-    topSpeed: 11800 + driver.legs * 260 - kg * 14,
-    accel: 2600 + driver.legs * 160 - kg * 6,
-    nerve: driver.nerve,
+    driver, passenger, handling, lane,
+    dist: 0, speed: 0, x: lane, lean: 0, leanVel: 0,
+    spin: 0, boost: 0, shield: 0, finished: false, lap: 1,
   };
 }
 
-export function makeRacer(driver, passenger, gridSlot, isPlayer) {
-  return {
-    driver, passenger, isPlayer,
-    z: -gridSlot * 420,
-    x: (gridSlot % 2 === 0 ? -0.45 : 0.45),
-    speed: 0,
-    lean: 0, // -1..1, the passenger hanging out
-    lap: 1,
-    finished: false,
-    finishTime: 0,
-    item: null,
-    boost: 0,
-    shield: 0,
-    spin: 0,
-    tipWarn: 0,
-    aiPhase: gridSlot * 1.7,
-    progress: 0,
-  };
-}
-
-export function stepRacer(r, input, seg, dt, race) {
-  const h = handlingFor(r.driver, r.passenger);
+export function stepRacer(r, input, curve, dt) {
   if (r.spin > 0) {
     r.spin -= dt;
-    r.speed = Math.max(0, r.speed - 9000 * dt);
-    r.lean *= 0.9;
-  } else {
-    // passenger leans toward the input; weight decides how fast
-    const target = input.lean;
-    const rate = h.leanRate * dt;
-    r.lean += Math.max(-rate, Math.min(rate, target - r.lean));
-    const pedal = input.pedal ? 1 : 0;
-    const top = h.topSpeed * (r.boost > 0 ? 1.45 : 1);
-    if (pedal) r.speed += h.accel * dt * (1 - r.speed / (top * 1.15));
-    else r.speed -= 1800 * dt;
-    if (input.brake) r.speed -= 7000 * dt;
-    // off-road rumble: becak wheels hate gravel
-    if (Math.abs(r.x) > 1.05) r.speed -= 5200 * dt;
-    r.speed = Math.max(0, Math.min(top * 1.2, r.speed));
-    // lean steers; curve pushes you out; drift when lean fights the curve
-    const speedFrac = r.speed / 12000;
-    r.x += r.lean * h.grip * dt * (0.55 + speedFrac * 1.5);
-    r.x -= seg.curve * speedFrac * dt * 0.32;
-    r.drifting = Math.abs(r.lean) > 0.72 && speedFrac > 0.45;
-    if (r.drifting) r.boost = Math.max(r.boost, 0.001); // drift charge ticks in main
-    // tipping: lean hard at speed with a light passenger and over you go
-    const danger = Math.abs(r.lean) * speedFrac;
-    r.tipWarn = danger > h.tipLimit * 0.82 ? Math.min(1, r.tipWarn + dt * 3) : Math.max(0, r.tipWarn - dt * 4);
-    if (danger > h.tipLimit && r.shield <= 0) {
-      r.spin = 1.1; // exactly one spin, then you pedal again
-      r.speed *= 0.25;
-      race.events.push({ type: 'tip', racer: r });
-    }
+    r.speed = Math.max(0, r.speed - 60 * dt);
+    r.lean *= Math.pow(0.02, dt);
+    r.dist += r.speed * dt;
+    return "spinning";
   }
-  if (r.boost > 0) r.boost -= dt;
-  if (r.shield > 0) r.shield -= dt;
-  r.z += r.speed * dt;
-  const laps = race.trackDef.laps;
-  if (r.z >= race.track.length) {
-    r.z -= race.track.length;
-    r.lap += 1;
-    if (r.lap > laps && !r.finished) {
-      r.finished = true;
-      r.finishTime = race.time;
-      race.events.push({ type: 'finish', racer: r });
-    }
+  // Passenger throws their body: lean chases the input at the handling rate.
+  const target = input.lean * 1.15;
+  r.leanVel += (target - r.lean) * r.handling.leanRate * 6 * dt;
+  r.leanVel *= Math.pow(0.001, dt);
+  r.lean += r.leanVel * dt;
+
+  // Tipping: lean beyond the passenger's limit at speed rolls you once.
+  if (Math.abs(r.lean) > r.handling.tipLimit && r.speed > 55 && r.shield <= 0) {
+    r.spin = 1.1;
+    r.lean = Math.sign(r.lean) * 0.4;
+    return "tipped";
   }
-  r.progress = (r.lap - 1) * race.track.length + r.z;
+
+  const throttle = input.throttle ? 1 : 0.25;
+  const top = 118 * r.handling.topSpeed * (r.boost > 0 ? 1.45 : 1);
+  r.speed += (top * throttle - r.speed) * Math.min(1, r.handling.accel * dt * 0.9);
+  if (input.brake) r.speed = Math.max(0, r.speed - 90 * dt);
+  r.boost = Math.max(0, r.boost - dt);
+  r.shield = Math.max(0, r.shield - dt);
+
+  // Lean steers; road curve pushes you out, drift when lean fights the curve.
+  r.x += (r.lean * 2.6 - curve * r.speed * 0.011) * dt;
+  r.x = Math.max(-1.6, Math.min(1.6, r.x));
+  if (Math.abs(r.x) > 1.05) r.speed -= 26 * dt; // grass / trotoar drag
+  r.dist += r.speed * dt;
+  return Math.abs(r.lean) > 0.45 && Math.abs(curve) > 0.4 ? "drift" : "roll";
 }
 
-// AI: lean into the curve ahead, wobble by nerve, rubber-band gently so
-// items and pit swaps create comebacks instead of processions.
-export function aiInput(r, segAhead, race) {
-  const want = Math.max(-1, Math.min(1, segAhead.curve * 0.34 + Math.sin(race.time * 0.7 + r.aiPhase) * 0.25 - r.x * 0.8));
-  const player = race.racers[0];
-  const gap = (player.progress - r.progress) / race.track.length;
-  return { lean: want, pedal: true, brake: Math.abs(segAhead.curve) > 4 && r.speed > 10500, rubber: 1 + Math.max(-0.06, Math.min(0.09, gap * 0.5)) };
+export function applyItem(r, item, rivals) {
+  switch (item.effect) {
+    case "boost": r.boost = Math.max(r.boost, 1.6); return "BOOST!";
+    case "boost2": r.boost = Math.max(r.boost, 2.8); return "BOOST PANJANG!";
+    case "shield": r.shield = 6; return "PERISAI!";
+    case "grip": r.handling = { ...r.handling, tipLimit: r.handling.tipLimit + 0.25 }; return "ANTI GULING!";
+    case "pedal": r.boost = Math.max(r.boost, 2.2); return "KAKI RINGAN!";
+    case "wind": r.boost = Math.max(r.boost, 2.0); return "ANGIN GUNUNG!";
+    case "cool": case "ghost": case "magnet": case "shortcut":
+      r.shield = Math.max(r.shield, 3); return item.name.toUpperCase() + "!";
+    case "shockwave": case "spin": case "charm": {
+      const ahead = rivals.filter((o) => o !== r && o.dist > r.dist && o.dist - r.dist < 260)
+        .sort((a, b) => a.dist - b.dist)[0];
+      if (ahead && ahead.shield <= 0) { ahead.spin = 1.0; return "KENA " + ahead.driver.name.toUpperCase() + "!"; }
+      return "MELESET!";
+    }
+    case "trap": {
+      const behind = rivals.filter((o) => o !== r && o.dist < r.dist && r.dist - o.dist < 200)
+        .sort((a, b) => b.dist - a.dist)[0];
+      if (behind && behind.shield <= 0) { behind.spin = 0.9; return "RIVAL SELIP!"; }
+      return "JEBAKAN DIPASANG";
+    }
+    default: return item.name;
+  }
 }

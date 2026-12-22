@@ -1,83 +1,42 @@
-// Track building: a loop of road segments with curves, hills, item rows,
-// a pit lane where passengers wait, and one shortcut gate per lap.
+// Pseudo-3D track: segments with curves, item boxes and pit lane markers.
+
 export const SEG_LEN = 200;
-export const RUMBLE = 3;
+export const ROAD_W = 2100;
 
 function seeded(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+  let s = (seed * 2654435761) % 4294967296;
+  return () => { s = (s * 1664525 + 1013904223) % 4294967296; return s / 4294967296; };
 }
 
-export function buildTrack(track, trackIndex) {
-  const rnd = seeded(1234 + trackIndex * 777);
+export function buildTrack(trackDef) {
+  const rnd = seeded(trackDef.curveSeed);
   const segments = [];
-  const add = (curve, y) => {
-    const n = segments.length;
-    segments.push({
-      index: n,
-      curve,
-      p1: { world: { y: lastY(segments), z: n * SEG_LEN }, camera: {}, screen: {} },
-      p2: { world: { y, z: (n + 1) * SEG_LEN }, camera: {}, screen: {} },
-      sprites: [],
-      items: [],
-      pit: false,
-      shortcut: false,
-      color: Math.floor(n / RUMBLE) % 2,
-    });
+  const addRoad = (enter, hold, leave, curve) => {
+    for (let n = 0; n < enter + hold + leave; n++) {
+      const t = n < enter ? n / enter : n > enter + hold ? 1 - (n - enter - hold) / leave : 1;
+      segments.push({
+        index: segments.length,
+        curve: curve * t,
+        color: Math.floor(segments.length / 3) % 2,
+        item: false, pit: false, finish: false,
+      });
+    }
   };
-  const lastY = (segs) => (segs.length ? segs[segs.length - 1].p2.world.y : 0);
-  const road = (enter, hold, leave, curve, hill) => {
-    const startY = lastY(segments);
-    const endY = startY + hill * SEG_LEN * 8;
-    const total = enter + hold + leave;
-    for (let n = 0; n < enter; n++) add(curve * (n / enter), startY + (endY - startY) * ease(n / total));
-    for (let n = 0; n < hold; n++) add(curve, startY + (endY - startY) * ease((enter + n) / total));
-    for (let n = 0; n < leave; n++) add(curve * (1 - n / leave), startY + (endY - startY) * ease((enter + hold + n) / total));
-  };
-  const ease = (t) => t * t * (3 - 2 * t);
-  const c = track.curve;
-  const h = track.hill;
-  road(25, 25, 25, 0, 0); // start straight: the grid
-  road(30, 30, 30, 2.2 * c, 1.2 * h);
-  road(25, 25, 25, -3.4 * c, -0.8 * h);
-  road(20, 20, 20, 0, 2.0 * h);
-  road(35, 35, 35, -2.0 * c, -1.4 * h);
-  road(25, 40, 25, 4.2 * c, 0.6 * h); // the big leaner
-  road(20, 20, 20, 0, -0.6 * h);
-  road(30, 30, 30, -4.6 * c, 1.0 * h);
-  road(25, 25, 25, 1.6 * c, -1.0 * h);
-  road(40, 40, 40, 0, 0); // finish straight
-  // close the loop back to y=0
-  const dy = -lastY(segments);
-  const tail = 30;
-  const startY = lastY(segments);
-  for (let n = 0; n < tail; n++) add(0.6 * c * Math.sin(n / 5), startY + dy * ease((n + 1) / tail));
-
+  addRoad(25, 25, 25, 0);            // start straight
+  for (let i = 0; i < 11; i++) {
+    const dir = rnd() > 0.5 ? 1 : -1;
+    addRoad(18 + (rnd() * 20 | 0), 14 + (rnd() * 22 | 0), 18 + (rnd() * 20 | 0), dir * (0.6 + rnd() * 2.6));
+    if (i % 2 === 0) addRoad(12, 10, 12, 0);
+  }
+  addRoad(20, 20, 20, 0);
   const total = segments.length;
-  // scenery + gameplay dressing, deterministic per track
-  const kinds = ['pohon', 'angkringan', 'lampu', 'warung', 'pohon', 'gerobak', 'lampu', 'baliho'];
-  for (let n = 10; n < total; n += 4) {
-    const seg = segments[n];
-    const side = rnd() < 0.5 ? -1 : 1;
-    seg.sprites.push({ kind: kinds[Math.floor(rnd() * kinds.length)], offset: side * (2.2 + rnd() * 2.4), scale: 0.8 + rnd() * 0.7 });
-    if (rnd() < 0.4) seg.sprites.push({ kind: 'pohon', offset: -side * (3 + rnd() * 3), scale: 0.7 + rnd() * 0.8 });
-  }
-  // item pickup rows: five boxes across the road, readable before you hit them
-  for (let n = 60; n < total - 40; n += 55) {
-    for (let k = -2; k <= 2; k++) segments[n].items.push({ offset: k * 0.42, taken: false, spin: rnd() * 6 });
-  }
-  // pit lane: passengers queue here; press P inside to swap handling
-  const pitStart = Math.floor(total * 0.52);
-  for (let n = pitStart; n < pitStart + 28; n++) segments[n].pit = true;
-  // shortcut gate on the big leaner: needs Tiket Keraton or a brave lean
-  segments[Math.floor(total * 0.38)].shortcut = true;
-  return { segments, length: total * SEG_LEN, pitStart, total };
+  for (let i = 40; i < total; i += 34) segments[i].item = true;
+  segments[Math.floor(total * 0.52)].pit = true;
+  segments[6].finish = true;
+  return { segments, length: total * SEG_LEN, def: trackDef };
 }
 
-export function findSegment(track, z) {
-  const n = track.segments.length;
-  return track.segments[Math.floor(z / SEG_LEN) % n];
+export function segmentAt(track, dist) {
+  const i = Math.floor(dist / SEG_LEN) % track.segments.length;
+  return track.segments[(i + track.segments.length) % track.segments.length];
 }

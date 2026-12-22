@@ -1,31 +1,26 @@
-// Tiny WebAudio synth: telolet horn, pickup ding, tip-over thud, gong.
-// No audio files, everything is oscillators.
+// Tiny WebAudio bleeps: klakson, boost whoosh, tip-over thud. No assets.
+
 let ctx = null;
 function ac() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') ctx.resume();
+  if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { ctx = null; } }
   return ctx;
 }
-function tone(freq, dur, type = 'sine', gain = 0.12, slide = 0) {
-  try {
-    const a = ac();
-    const o = a.createOscillator();
-    const g = a.createGain();
-    o.type = type;
-    o.frequency.value = freq;
-    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), a.currentTime + dur);
-    g.gain.setValueAtTime(gain, a.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur);
-    o.connect(g).connect(a.destination);
-    o.start();
-    o.stop(a.currentTime + dur);
-  } catch { /* audio is garnish, never a crash */ }
+
+function tone(freq, dur, type = "square", vol = 0.06, slide = 0) {
+  const a = ac(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.value = freq;
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), a.currentTime + dur);
+  g.gain.setValueAtTime(vol, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur);
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime + dur);
 }
+
 export const sfx = {
-  pickup: () => { tone(880, 0.12, 'triangle'); setTimeout(() => tone(1320, 0.16, 'triangle'), 70); },
-  telolet: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'square', 0.06), i * 110)),
-  thud: () => tone(90, 0.35, 'sine', 0.25, -50),
-  gong: () => tone(196, 1.2, 'sine', 0.2),
-  count: () => tone(440, 0.15, 'square', 0.08),
-  go: () => tone(880, 0.4, 'square', 0.1),
+  horn: () => { tone(392, 0.16); setTimeout(() => tone(494, 0.2), 90); },
+  boost: () => tone(220, 0.45, "sawtooth", 0.05, 660),
+  item: () => { tone(880, 0.1, "sine", 0.07); setTimeout(() => tone(1320, 0.14, "sine", 0.07), 80); },
+  tip: () => tone(160, 0.4, "triangle", 0.1, -110),
+  swap: () => { tone(523, 0.1, "sine", 0.06); setTimeout(() => tone(784, 0.16, "sine", 0.06), 90); },
 };

@@ -1,181 +1,138 @@
-// Screens around the race: title/garage where you pick who steers you,
-// the start grid, the pit lane passenger swap, and the finish podium.
-import { DRIVERS, PASSENGERS, COUNTS } from './data.js';
-import { drawBecak } from './render-becak.js';
-import { drawSky, W, H } from './render-road.js';
-import { drawFooter, formatTime } from './render-hud.js';
-import { handlingFor } from './physics.js';
+// Scene setups: race state builder plus the four screenshot scenes
+// (cover race, start grid, pit passenger swap, garage select).
 
-export function drawTitle(ctx, state, time) {
-  drawSky(ctx, state.trackDef, 0, time);
-  ctx.fillStyle = 'rgba(10,8,32,0.35)';
-  ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd54f';
-  ctx.font = 'bold 96px system-ui, sans-serif';
-  ctx.fillText('BECAK MIRING', W / 2, 128);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 34px system-ui, sans-serif';
-  ctx.fillText('Kamu tidak menyetir — penumpangmu yang menyetir.', W / 2, 178);
-  // hero leaning hard, passenger hanging out, one wheel in the air
-  const hero = { driver: DRIVERS[state.driverIdx], passenger: PASSENGERS[state.passengerIdx], lean: 0.92, speed: 9000, shield: 0 };
-  drawBecak(ctx, W / 2 - 250, 640, 1.55, hero, time, {});
-  // pickers: driver and passenger cards with handling bars
-  drawPicker(ctx, 700, 226, 'TUKANG BECAK  [A/D]', DRIVERS[state.driverIdx].name,
-    `kaki ${DRIVERS[state.driverIdx].legs} · nyali ${DRIVERS[state.driverIdx].nerve} · ${DRIVERS[state.driverIdx].home}`);
-  const p = PASSENGERS[state.passengerIdx];
-  const h = handlingFor(DRIVERS[state.driverIdx], p);
-  drawPicker(ctx, 700, 352, 'PENUMPANG = KEMUDI  [◀ ▶]', `${p.name} — ${p.kg} kg`, p.note);
-  bar(ctx, 724, 478, 'LEAN CEPAT', (h.leanRate - 0.8) / 1.8);
-  bar(ctx, 724, 512, 'STABIL', (h.tipLimit - 0.6) / 0.6);
-  bar(ctx, 724, 546, 'KECEPATAN', (h.topSpeed - 10000) / 6000);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.fillText(`Lintasan: ${state.trackDef.name} [W/S] · ENTER = BALAPAN`, W / 2 + 170, 632);
-  ctx.font = '19px system-ui, sans-serif';
-  ctx.fillStyle = '#cfd8dc';
-  ctx.fillText('◀ ▶ miring = menyetir · ▲ kayuh · ▼ rem · SPACE item · P pit', W / 2 + 170, 664);
-  drawFooter(ctx);
-}
+import { DRIVERS, PASSENGERS, ITEMS, TRACKS, COMBOS, handlingFor } from "./data.js";
+import { buildTrack, SEG_LEN } from "./track.js";
+import { makeRacer } from "./physics.js";
+import { drawBecak, roundRect } from "./render-becak.js";
+import { drawFooter } from "./render-hud.js";
 
-function drawPicker(ctx, x, y, label, value, sub) {
-  ctx.fillStyle = 'rgba(12,10,32,0.78)';
-  ctx.beginPath(); ctx.roundRect(x, y, 500, 104, 16); ctx.fill();
-  ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#b3e5fc';
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillText(label, x + 24, y + 32);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 30px system-ui, sans-serif';
-  ctx.fillText(value, x + 24, y + 68);
-  ctx.fillStyle = '#cfd8dc';
-  ctx.font = '18px system-ui, sans-serif';
-  ctx.fillText(sub, x + 24, y + 94);
-}
-
-function bar(ctx, x, y, label, frac) {
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillText(label, x, y + 5);
-  ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  ctx.beginPath(); ctx.roundRect(x + 150, y - 9, 300, 16, 8); ctx.fill();
-  ctx.fillStyle = '#ffd54f';
-  ctx.beginPath(); ctx.roundRect(x + 150, y - 9, 300 * Math.max(0.04, Math.min(1, frac)), 16, 8); ctx.fill();
-}
-
-export function drawGrid(ctx, race, time) {
-  drawSky(ctx, race.trackDef, 0, time);
-  // asphalt apron with painted grid slots
-  ctx.fillStyle = '#37474f';
-  ctx.fillRect(0, 400, W, H - 400);
-  ctx.fillStyle = '#455a64';
-  ctx.fillRect(0, 400, W, 26);
-  for (let i = 0; i < 6; i++) {
-    ctx.fillStyle = i % 2 ? '#111' : '#fff';
-    ctx.fillRect(i * 220, 426, 110, 16);
-    ctx.fillStyle = i % 2 ? '#fff' : '#111';
-    ctx.fillRect(i * 220 + 110, 426, 110, 16);
-  }
-  // twelve becaks on the grid, hero front and centre
-  const order = [...race.racers].sort((a, b) => a.z - b.z);
-  order.forEach((r, i) => {
-    const row = Math.floor(i / 4);
-    const col = i % 4;
-    const x = 190 + col * 300 + (row % 2) * 60;
-    const y = 560 + row * 66;
-    const s = 0.52 + row * 0.14;
-    drawBecak(ctx, x, y, s, { ...r, lean: Math.sin(time * 2 + i) * 0.14 }, time, { nameTag: row === 2 });
+export function makeRace(trackIdx = 0, driverIdx = 0, passengerIdx = 6) {
+  const trackDef = TRACKS[trackIdx];
+  const track = buildTrack(trackDef);
+  const racers = DRIVERS.map((d, i) => {
+    const p = PASSENGERS[(passengerIdx + i * 2) % PASSENGERS.length];
+    const r = makeRacer(d, p, handlingFor(d, p), (i % 3 - 1) * 0.55);
+    r.dist = -Math.floor(i / 3) * 420;
+    return r;
   });
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd54f';
-  ctx.font = 'bold 64px system-ui, sans-serif';
-  ctx.fillText(race.countdown > 0 ? `${Math.ceil(race.countdown)}` : 'GAS!', W / 2, 150);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 30px system-ui, sans-serif';
-  ctx.fillText(`${race.trackDef.name} — ${race.trackDef.laps} lap · ${COUNTS.combos} kombinasi handling di grid ini`, W / 2, 196);
-  ctx.font = '21px system-ui, sans-serif';
-  ctx.fillStyle = '#cfd8dc';
-  ctx.fillText('Penumpangmu yang menyetir: miringkan badan di tikungan, jangan sampai terguling.', W / 2, 232);
-  drawFooter(ctx);
+  const player = racers[driverIdx];
+  player.passenger = PASSENGERS[passengerIdx];
+  player.handling = handlingFor(player.driver, player.passenger);
+  return { track, trackDef, racers, player, time: 0, item: null, banner: "", bannerT: 0 };
 }
 
-export function drawPit(ctx, race, time) {
-  drawSky(ctx, race.trackDef, 0.4, time);
-  ctx.fillStyle = '#4e342e';
-  ctx.fillRect(0, 470, W, H - 470);
-  ctx.fillStyle = '#ffd54f';
-  ctx.fillRect(0, 470, W, 10);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 52px system-ui, sans-serif';
-  ctx.fillText('PIT — GANTI PENUMPANG, GANTI HANDLING', W / 2, 110);
-  ctx.font = '24px system-ui, sans-serif';
-  ctx.fillStyle = '#cfd8dc';
-  ctx.fillText('◀ ▶ pilih penumpang baru · ENTER gas lagi · tiap kg mengubah lean, grip, dan batas terguling', W / 2, 152);
-  const player = race.racers[0];
-  drawBecak(ctx, 300, 660, 1.15, { ...player, lean: 0.25 }, time, { nameTag: true });
-  // queue of waiting passengers as cards
-  for (let k = -2; k <= 2; k++) {
-    const idx = (race.pitIdx + k + PASSENGERS.length) % PASSENGERS.length;
-    const p = PASSENGERS[idx];
-    const x = 760 + k * 150;
-    const sel = k === 0;
-    ctx.fillStyle = sel ? 'rgba(255,213,79,0.95)' : 'rgba(12,10,32,0.78)';
-    ctx.beginPath(); ctx.roundRect(x - 68, 300, 136, 210, 16); ctx.fill();
-    ctx.fillStyle = sel ? '#263238' : '#fff';
-    ctx.font = 'bold 44px system-ui, sans-serif';
-    ctx.fillText(`${p.kg}`, x, 372);
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillText('kg', x, 396);
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    wrapName(ctx, p.name, x, 428, 124);
-    const h = handlingFor(player.driver, p);
-    ctx.font = '14px system-ui, sans-serif';
-    ctx.fillText(`lean ${h.leanRate.toFixed(1)} · stabil ${h.tipLimit.toFixed(2)}`, x, 492);
+// Cover: final lap, hero leaning hard, rivals ahead, item box on the road.
+export function stageCover(state) {
+  const { racers, player, track } = state;
+  player.lap = state.trackDef.laps;
+  player.dist = track.length * (state.trackDef.laps - 1) + SEG_LEN * 30;
+  player.speed = 104; player.lean = 0.78; player.x = -0.25; player.boost = 1.2;
+  racers.forEach((r, i) => {
+    if (r === player) return;
+    r.dist = player.dist + [520, 980, 1500, -700, -1400, 2400, -2200, 3200, -3000, 4200, -3800][i - 1] || 0;
+    r.speed = 96; r.lean = [0.5, -0.6, 0.3, 0.7, -0.4, 0.2, -0.7, 0.45, -0.3, 0.6, -0.5][i - 1] || 0;
+    r.lap = state.trackDef.laps;
+  });
+  state.item = ITEMS[0];
+  state.banner = "LAP TERAKHIR!";
+  state.time = 83.42;
+  return state;
+}
+
+export function drawGridScene(ctx, W, H, state) {
+  // Start grid: 12 becaks in rows, gantry behind, countdown.
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#ffd9a0"); g.addColorStop(0.55, "#ff9e7d"); g.addColorStop(0.56, "#5a5e66"); g.addColorStop(1, "#3c4048");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#212529";
+  ctx.fillRect(60, 120, 16, 300); ctx.fillRect(W - 76, 120, 16, 300);
+  for (let i = 0; i < 16; i++) for (let j = 0; j < 2; j++) {
+    ctx.fillStyle = (i + j) % 2 ? "#212529" : "#f8f9fa";
+    ctx.fillRect(76 + i * ((W - 152) / 16), 120 + j * 22, (W - 152) / 16, 22);
   }
-  drawFooter(ctx);
+  ctx.font = "900 54px system-ui, sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = "#e63946"; ctx.fillText("GRID START — MALIOBORO", W / 2, 96);
+  state.racers.forEach((r, i) => {
+    const row = Math.floor(i / 4), col = i % 4;
+    const scale = 92 + row * 40;
+    const x = W * (0.18 + col * 0.21) + (row % 2) * 36;
+    const y = 392 + row * 96;
+    drawBecak(ctx, x, y, scale, { color: r.driver.color, lean: (col - 1.5) * 0.16, passengerKg: r.passenger.kg });
+    ctx.font = "700 16px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+    ctx.fillText(r.driver.name, x, y + 26);
+  });
+  ctx.font = "900 90px system-ui, sans-serif"; ctx.fillStyle = "#ffe66d";
+  ctx.fillText("3 · 2 · 1", W / 2, 250);
+  drawFooter(ctx, W, H);
 }
 
-function wrapName(ctx, name, x, y, maxW) {
-  const words = name.split(' ');
-  let line = '';
-  let yy = y;
+export function drawPitScene(ctx, W, H, state) {
+  // Pit stop: queue of waiting passengers with kg cards — swap = new handling.
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#caf0f8"); g.addColorStop(0.6, "#ffe8c2"); g.addColorStop(0.61, "#6a994e"); g.addColorStop(1, "#4c7a3f");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.font = "900 44px system-ui, sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = "#17301f"; ctx.fillText("PIT STOP — GANTI PENUMPANG = GANTI HANDLING", W / 2, 78);
+  drawBecak(ctx, W * 0.3, H * 0.82, 300, {
+    color: state.player.driver.color, lean: 0.55, hero: true, passengerKg: state.player.passenger.kg,
+  });
+  const queue = [0, 6, 13, 9, 21];
+  queue.forEach((pi, i) => {
+    const p = PASSENGERS[pi];
+    const x = W * 0.58 + i * 108, y = H * 0.8;
+    ctx.fillStyle = "rgba(16,18,28,0.78)";
+    roundRect(ctx, x - 50, y - 210, 100, 128, 12); ctx.fill();
+    ctx.font = "900 34px system-ui, sans-serif"; ctx.fillStyle = "#ffe66d";
+    ctx.fillText(`${p.kg}kg`, x, y - 160);
+    ctx.font = "700 15px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+    wrapName(ctx, p.name, x, y - 128);
+    ctx.font = "600 13px system-ui, sans-serif"; ctx.fillStyle = "#a8dadc";
+    ctx.fillText(handlingFor(state.player.driver, p).label.split(" ")[0], x, y - 96);
+    drawBecak(ctx, x, y + 30, 78, { color: DRIVERS[i + 2].color, lean: 0.2, passengerKg: p.kg });
+  });
+  ctx.font = "800 26px system-ui, sans-serif"; ctx.fillStyle = "#17301f";
+  ctx.fillText("Anak 22kg = lincah tapi rawan guling · Pak Lurah 95kg = stabil tapi lambat belok", W / 2, H - 76);
+  drawFooter(ctx, W, H);
+}
+
+function wrapName(ctx, name, x, y) {
+  const words = name.split(" ");
+  let line = "", ly = y;
   for (const w of words) {
-    if (ctx.measureText(line + w).width > maxW && line) {
-      ctx.fillText(line.trim(), x, yy);
-      yy += 19;
-      line = '';
-    }
-    line += w + ' ';
+    if ((line + " " + w).trim().length > 12) { ctx.fillText(line.trim(), x, ly); ly += 18; line = w; }
+    else line += " " + w;
   }
-  ctx.fillText(line.trim(), x, yy);
+  ctx.fillText(line.trim(), x, ly);
 }
 
-export function drawFinish(ctx, race, time) {
-  drawSky(ctx, race.trackDef, 0, time);
-  ctx.fillStyle = 'rgba(10,8,32,0.45)';
-  ctx.fillRect(0, 0, W, H);
-  const sorted = [...race.racers].sort((a, b) => b.progress - a.progress);
-  const pos = sorted.indexOf(race.racers[0]) + 1;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd54f';
-  ctx.font = 'bold 84px system-ui, sans-serif';
-  ctx.fillText(pos === 1 ? '🏆 JUARA BECAK MIRING!' : `FINISH POSISI ${pos}`, W / 2, 130);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 28px system-ui, sans-serif';
-  ctx.fillText(`${race.trackDef.name} · waktu ${formatTime(race.time)} · penumpang terakhir ${race.racers[0].passenger.name}`, W / 2, 178);
-  sorted.slice(0, 5).forEach((r, i) => {
-    const x = W / 2 + (i - 2) * 240;
-    const y = 600 - (i === 0 ? 70 : Math.abs(i - 2) * 18);
-    drawBecak(ctx, x, y, 0.78, { ...r, lean: Math.sin(time * 3 + i) * 0.5 }, time, { nameTag: true });
-    ctx.fillStyle = '#ffd54f';
-    ctx.font = 'bold 34px system-ui, sans-serif';
-    ctx.fillText(`${i + 1}`, x, y - 300);
+export function drawGarageScene(ctx, W, H, state) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#1d3557"); g.addColorStop(1, "#0b132b");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.font = "900 64px system-ui, sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe66d"; ctx.fillText("BECAK MIRING", W / 2, 92);
+  ctx.font = "700 26px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+  ctx.fillText(`Pilih tukang + penumpang = ${COMBOS} kombinasi handling`, W / 2, 132);
+  drawBecak(ctx, W * 0.26, H * 0.88, 265, {
+    color: state.player.driver.color, lean: 0.85, hero: true, passengerKg: state.player.passenger.kg,
   });
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 24px system-ui, sans-serif';
-  ctx.fillText('ENTER balapan lagi · ESC menu', W / 2, 676);
-  drawFooter(ctx);
+  // Driver + passenger pick lists
+  listCard(ctx, W * 0.55, 180, 250, "TUKANG BECAK", DRIVERS.slice(0, 6).map((d) => d.name), 0);
+  listCard(ctx, W * 0.55 + 272, 180, 250, "PENUMPANG", PASSENGERS.slice(0, 6).map((p) => `${p.name} ${p.kg}kg`), 6);
+  ctx.font = "800 24px system-ui, sans-serif"; ctx.fillStyle = "#a8dadc";
+  ctx.fillText("← → miring · ↑ gas · SPASI item · P pit", W * 0.72, H - 76);
+  drawFooter(ctx, W, H);
+}
+
+function listCard(ctx, x, y, w, title, rows, selected) {
+  ctx.fillStyle = "rgba(255,255,255,0.08)";
+  roundRect(ctx, x, y, w, 60 + rows.length * 44, 14); ctx.fill();
+  ctx.font = "900 20px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.fillStyle = "#ffe66d";
+  ctx.fillText(title, x + 18, y + 38);
+  rows.forEach((r, i) => {
+    if (i === selected) { ctx.fillStyle = "#e63946"; roundRect(ctx, x + 10, y + 52 + i * 44, w - 20, 38, 9); ctx.fill(); }
+    ctx.font = "700 19px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+    ctx.fillText(r, x + 20, y + 78 + i * 44);
+  });
 }
